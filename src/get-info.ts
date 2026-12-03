@@ -65,7 +65,7 @@ export function buildPluginInfo() {
   return {
     name: "绅士漫画",
     uuid: PLUGIN_ID,
-    iconUrl: "404",
+    iconUrl: "https://raw.githubusercontent.com/deretame/Breeze-plugin-shenShiManHua/main/assets/icon.png",
     describe: "绅士漫画插件",
     version: "0.1.6",
     home: "https://github.com/deretame/Breeze-plugin-shenShiManHua",
