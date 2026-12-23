@@ -204,10 +204,40 @@ function getImageUrlFromNode(
   return normalizeUrl(raw ?? "", baseUrl);
 }
 
+const RELEASE_BASE_URL = "https://wnacglink.com/";
+
+function addReleaseUrl(urlSet: Set<string>, raw: unknown) {
+  const href = String(raw ?? "").trim();
+  if (!href) {
+    return;
+  }
+  const absolute = normalizeUrl(href, RELEASE_BASE_URL);
+  if (absolute.startsWith("http://") || absolute.startsWith("https://")) {
+    urlSet.add(absolute.replace(/\/+$/, ""));
+  }
+}
+
+/** 发布页 config.json / __INITIAL_CONFIG__ 的 sites 数组 → 漫画站地址列表。 */
+export function parseReleaseConfigSites(value: unknown) {
+  const config =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const sites = Array.isArray(config.sites) ? config.sites : [];
+  const urlSet = new Set<string>();
+  for (const site of sites) {
+    if (site && typeof site === "object" && !Array.isArray(site)) {
+      addReleaseUrl(urlSet, (site as Record<string, unknown>).url);
+    }
+  }
+  return Array.from(urlSet);
+}
+
 export function parseLatestComicUrls(html: string) {
   const $ = load(html);
   const urlSet = new Set<string>();
 
+  // 旧发布页：li 文本 + 链接。
   $("li").each((_, li) => {
     const liText = $(li).text();
     if (!liText.includes("紳士漫畫最新地址")) {
@@ -216,20 +246,33 @@ export function parseLatestComicUrls(html: string) {
     $(li)
       .find("a[href]")
       .each((__, a) => {
-        const href = String($(a).attr("href") ?? "").trim();
-        if (!href) {
-          return;
-        }
-        try {
-          const absolute = normalizeUrl(href, "https://wnacg01.link/");
-          if (absolute.startsWith("http://") || absolute.startsWith("https://")) {
-            urlSet.add(absolute.replace(/\/+$/, ""));
-          }
-        } catch {
-          // ignore invalid URL
-        }
+        addReleaseUrl(urlSet, $(a).attr("href"));
       });
   });
+
+  // 新发布页（2026-12）：window.__INITIAL_CONFIG__ = { sites: [{ url }] }。
+  // 注入配置是当周最新线路，命中后不再读页面里过期的 DEFAULT_CONFIG。
+  const initialConfig = html.match(/__INITIAL_CONFIG__\s*=\s*(\{[\s\S]*?\})\s*;?\s*<\/script>/);
+  let fromInlineConfig = false;
+  if (initialConfig) {
+    try {
+      for (const url of parseReleaseConfigSites(JSON.parse(initialConfig[1]))) {
+        addReleaseUrl(urlSet, url);
+        fromInlineConfig = true;
+      }
+    } catch {
+      // ignore malformed inline config
+    }
+  }
+
+  // 静态部署兜底：DEFAULT_CONFIG 的 sites: [ { url: '...' } ]（JS 对象字面量）。
+  const sitesBlock =
+    !fromInlineConfig && html.match(/\bsites:\s*\[([\s\S]*?)\]\s*,\s*androidApp\b/);
+  if (sitesBlock) {
+    for (const match of sitesBlock[1].matchAll(/\burl:\s*['"]([^'"]+)['"]/g)) {
+      addReleaseUrl(urlSet, match[1]);
+    }
+  }
 
   return Array.from(urlSet);
 }

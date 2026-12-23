@@ -78,13 +78,14 @@ import {
   parseRankingTypes,
   parseRecentCategories,
   parseRecentComics,
+  parseReleaseConfigSites,
   parseSearchMaxPage,
   parseSeriesChapters,
   parseSeriesIndexPagination,
 } from "./parser";
 
 const MAIN_BASE_URL = "https://www.wnacg.com";
-const BACKUP_BASE_URL = "https://www.wnacg.ru";
+const BACKUP_BASE_URL = "https://www.wnacg.site";
 const MAIN_LINE = "main";
 const BACKUP_LINE = "backup";
 const LINE_CONFIG_KEY = "wnacg.line";
@@ -105,8 +106,9 @@ const SLIDER_CREATE_PATH = "/index.php?ctl=slider&act=create";
 const SLIDER_VERIFY_PATH = "/index.php?ctl=slider&act=verify";
 const FAVORITE_CONTINUATION_PREFIX = "wnacg-favorite:v1:";
 const RELEASE_PAGES = [
+  "https://wnacglink.com/",
+  "https://wnacglink.net/",
   "https://wnacg01.link/",
-  "https://wnacg02.link/",
   "https://wnlink.ru/",
 ] as const;
 const RELEASE_PAGE_TIMEOUT_MS = 5000;
@@ -390,28 +392,78 @@ function refreshSingleFlight(lineBase: string) {
   return refreshInFlight;
 }
 
+type ReleasePageResult = {
+  url: string;
+  candidates: string[];
+};
+
+/** 新发布页（2026-12）把线路放在 config.json，静态 HTML 里已没有旧版 <li> 链接。 */
+async function fetchReleaseConfigCandidates(releasePageUrl: string): Promise<string[]> {
+  const origin = getUrlOrigin(releasePageUrl);
+  if (!origin) {
+    return [];
+  }
+  try {
+    const response = await requestText(`${origin}/config.json`, RELEASE_PAGE_TIMEOUT_MS);
+    if (!response.ok) {
+      return [];
+    }
+    return parseReleaseConfigSites(JSON.parse(await response.text()));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchReleasePage(url: string): Promise<ReleasePageResult> {
+  const response = await requestText(url, RELEASE_PAGE_TIMEOUT_MS);
+  if (!response.ok) {
+    throw new Error(`发布页请求失败: ${url} (${response.status})`);
+  }
+  const resolvedUrl = response.url || url;
+  const html = await response.text();
+  let candidates = parseLatestComicUrls(html);
+  if (candidates.length === 0) {
+    candidates = await fetchReleaseConfigCandidates(resolvedUrl);
+  }
+  return { url: resolvedUrl, candidates };
+}
+
+/** 优先返回带候选域名的发布页；全部解析不到时退回任一可用页（继续走线路默认值）。 */
 async function fetchFirstReleasePage() {
-  return new Promise<{ url: string; html: string }>((resolve, reject) => {
-    let failedCount = 0;
-    const total = RELEASE_PAGES.length;
+  // 宿主 QuickJS + ES2021 无 Promise.withResolvers，保留 executor 形式。
+  return new Promise<ReleasePageResult>((resolve, reject) => {
+    let settledCount = 0;
     let settled = false;
+    let fallback: ReleasePageResult | null = null;
+    const total = RELEASE_PAGES.length;
 
     RELEASE_PAGES.forEach((url) => {
-      requestText(url, RELEASE_PAGE_TIMEOUT_MS)
-        .then(async (response) => {
-          if (!response.ok) {
-            throw new Error(`发布页请求失败: ${url} (${response.status})`);
+      fetchReleasePage(url)
+        .then((page) => {
+          settledCount += 1;
+          if (settled) {
+            return;
           }
-          const html = await response.text();
-          if (!settled) {
+          if (page.candidates.length > 0) {
             settled = true;
-            resolve({ url, html });
+            resolve(page);
+            return;
+          }
+          fallback ??= page;
+          if (settledCount >= total) {
+            settled = true;
+            resolve(fallback);
           }
         })
         .catch(() => {
-          failedCount += 1;
-          if (!settled && failedCount >= total) {
-            reject(new Error("所有发布页都不可用"));
+          settledCount += 1;
+          if (!settled && settledCount >= total) {
+            settled = true;
+            if (fallback) {
+              resolve(fallback);
+            } else {
+              reject(new Error("所有发布页都不可用"));
+            }
           }
         });
     });
@@ -493,7 +545,7 @@ type BaseUrlRefreshResult = {
  */
 async function refreshBaseUrlCandidates(lineBase: string): Promise<BaseUrlRefreshResult> {
   const releasePage = await fetchFirstReleasePage();
-  const candidates = parseLatestComicUrls(releasePage.html);
+  const candidates = releasePage.candidates;
   const probed = await pickFastestAvailableUrl([...candidates, lineBase]);
   return {
     fastest: probed.fastest || lineBase,

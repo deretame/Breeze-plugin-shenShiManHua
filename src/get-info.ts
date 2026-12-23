@@ -65,12 +65,12 @@ export function buildPluginInfo() {
   return {
     name: "绅士漫画",
     uuid: PLUGIN_ID,
-    iconUrl: "https://raw.githubusercontent.com/deretame/Breeze-plugin-shenShiManHua/main/assets/icon.png",
+    iconUrl:
+      "https://raw.githubusercontent.com/deretame/Breeze-plugin-shenShiManHua/main/assets/icon.png",
     describe: "绅士漫画插件",
-    version: "0.1.6",
+    version: "0.1.7",
     home: "https://github.com/deretame/Breeze-plugin-shenShiManHua",
-    updateUrl:
-      "https://api.github.com/repos/deretame/Breeze-plugin-shenShiManHua/releases/latest",
+    updateUrl: "https://api.github.com/repos/deretame/Breeze-plugin-shenShiManHua/releases/latest",
     npmName: "breeze-plugin-shen-shi-man-hua",
     haveHome: true,
     haveCloudFavorite: true,
