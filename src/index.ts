@@ -93,8 +93,8 @@ const CONFIG_USER_AGENT_KEY = "wnacg.user_agent";
 const AUTH_ACCOUNT_CONFIG_KEY = "auth.account";
 const AUTH_PASSWORD_CONFIG_KEY = "auth.password";
 const LOGIN_PATH = "/users-check_login.html";
-const CACHE_CHAPTER_PREFIX = "wnacg.chapter.v1.";
-const CACHE_ITEM_PREFIX = "wnacg.item.";
+const CACHE_CHAPTER_PREFIX = "wnacg.chapter.v2.";
+const CACHE_ITEM_PREFIX = "wnacg.item.v2.";
 const CACHE_RANKING_FILTER_KEY = "wnacg.ranking.filter";
 /** a：未登录测速结果持久化键（pluginConfig），冷启动水合一次。 */
 const PERSIST_ANON_URL_KEY = "wnacg.base_url_persist";
@@ -2653,7 +2653,7 @@ async function getReadSnapshot(payload: ReadSnapshotPayload = {}): Promise<ReadS
       throw new Error(`获取图片数据失败(${itemResponse.status})`);
     }
     const itemHtml = await itemResponse.text();
-    pageUrls = parsePhotoItemPageUrls(itemHtml);
+    pageUrls = parsePhotoItemPageUrls(itemHtml, itemResponse.url || itemUrl);
     await cache.set(itemCacheKey, pageUrls);
   }
   const pages: ChapterPage[] = pageUrls.map((imageUrl, index) => ({

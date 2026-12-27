@@ -33,7 +33,161 @@ export function parseSearchMaxPage(html: string) {
   return Math.max(...pageValues, 1);
 }
 
-export function parsePhotoItemPageUrls(html: string): string[] {
+const FN_OFFSET_BASIS = 2166136261;
+const FN_PRIME = 16777619;
+const ENC_KEY_SALT = "|rM9#kL2$vP7!qX4";
+const ENC_SIG_SALT = "|wN5@cG8^tB3&zH6";
+
+function fnv32(input: string): number {
+  let hash = FN_OFFSET_BASIS;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, FN_PRIME);
+  }
+  return hash >>> 0;
+}
+
+function normalizeReaderHost(sourceUrl: string): string {
+  const raw = String(sourceUrl ?? "").trim();
+  if (!raw) {
+    return "";
+  }
+  try {
+    const hostname = new URL(raw).hostname;
+    return hostname
+      .toLowerCase()
+      .replace(/:\d+$/, "")
+      .replace(/\.+$/, "")
+      .replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+function decodeBase64Bytes(input: string): Uint8Array {
+  const cleaned = String(input ?? "")
+    .replace(/\s+/g, "")
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const output: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (ch === "=") {
+      break;
+    }
+    const val = alphabet.indexOf(ch);
+    if (val === -1) {
+      continue;
+    }
+    buffer = (buffer << 6) | val;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      output.push((buffer >>> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(output);
+}
+
+function decodeUtf8Bytes(bytes: Uint8Array): string {
+  let result = "";
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i];
+    if (b0 < 0x80) {
+      result += String.fromCharCode(b0);
+      i += 1;
+    } else if ((b0 & 0xe0) === 0xc0 && i + 1 < bytes.length) {
+      const cp = ((b0 & 0x1f) << 6) | (bytes[i + 1] & 0x3f);
+      result += String.fromCharCode(cp);
+      i += 2;
+    } else if ((b0 & 0xf0) === 0xe0 && i + 2 < bytes.length) {
+      const cp = ((b0 & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f);
+      result += String.fromCharCode(cp);
+      i += 3;
+    } else if ((b0 & 0xf8) === 0xf0 && i + 3 < bytes.length) {
+      const cp =
+        ((b0 & 0x07) << 18) |
+        ((bytes[i + 1] & 0x3f) << 12) |
+        ((bytes[i + 2] & 0x3f) << 6) |
+        (bytes[i + 3] & 0x3f);
+      result += String.fromCodePoint(cp);
+      i += 4;
+    } else {
+      result += String.fromCharCode(b0);
+      i += 1;
+    }
+  }
+  return result;
+}
+
+function decryptEncryptedPageUrls(
+  baseCount: number,
+  pEnc: unknown[],
+  hMap: unknown[],
+  hSig: string,
+  sourceUrl: string,
+): string[] {
+  const curHost = normalizeReaderHost(sourceUrl);
+  if (!curHost) {
+    throw new Error("无法获取当前阅读页域名，无法解密后续图片");
+  }
+  const curSig = fnv32(`${curHost}${ENC_SIG_SALT}`).toString(16).padStart(8, "0");
+  if (hSig && curSig !== hSig.toLowerCase()) {
+    throw new Error("图片域名签名校验失败，请切换线路或重新初始化域名");
+  }
+
+  const k1 = fnv32(`${curHost}${ENC_KEY_SALT}`);
+  const decrypted: string[] = [];
+
+  for (let j = 0; j < pEnc.length; j += 1) {
+    const entry = pEnc[j];
+    if (!Array.isArray(entry) || entry.length < 2) {
+      continue;
+    }
+    const hIdx = Number(entry[0]);
+    const b64 = String(entry[1] ?? "");
+    const bytes = decodeBase64Bytes(b64);
+    const idx = baseCount + j;
+    let x = (k1 ^ Math.imul(idx | 0, 2654435761)) >>> 0;
+    if (x === 0) {
+      x = 0x9e3779b9;
+    }
+    const out = new Uint8Array(bytes.length);
+    for (let i = 0; i < bytes.length; i += 1) {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      x >>>= 0;
+      out[i] = bytes[i] ^ (x & 0xff);
+    }
+    const relPath = decodeUtf8Bytes(out).trim();
+    if (!relPath) {
+      continue;
+    }
+    const host = String(hMap[hIdx] ?? "")
+      .trim()
+      .replace(/\/+$/, "");
+    const fullUrl =
+      relPath.startsWith("http://") || relPath.startsWith("https://")
+        ? relPath
+        : relPath.startsWith("//")
+          ? `https:${relPath}`
+          : host
+            ? `${host}${relPath.startsWith("/") ? relPath : `/${relPath}`}`
+            : relPath;
+    if (fullUrl) {
+      decrypted.push(fullUrl);
+    }
+  }
+
+  return decrypted;
+}
+
+export function parsePhotoItemPageUrls(html: string, sourceUrl = ""): string[] {
   const prefix = "mReader.initData(";
   const startIdx = html.indexOf(prefix);
   if (startIdx === -1) {
@@ -58,7 +212,12 @@ export function parsePhotoItemPageUrls(html: string): string[] {
   }
   let jsonStr = html.slice(jsonStart, jsonEnd);
   jsonStr = jsonStr.replace(/,\s*([\]}])/g, "$1");
-  let data: { page_url?: string[] };
+  let data: {
+    page_url?: string[];
+    p_enc?: unknown[];
+    h_map?: unknown[];
+    h_sig?: string;
+  };
   try {
     data = JSON.parse(jsonStr);
   } catch {
@@ -66,6 +225,18 @@ export function parsePhotoItemPageUrls(html: string): string[] {
   }
   if (!Array.isArray(data.page_url) || data.page_url.length === 0) {
     throw new Error("图片列表为空");
+  }
+  if (Array.isArray(data.p_enc) && data.p_enc.length > 0) {
+    const hMap = Array.isArray(data.h_map) ? data.h_map : [];
+    const hSig = String(data.h_sig ?? "").trim();
+    const extraUrls = decryptEncryptedPageUrls(
+      data.page_url.length,
+      data.p_enc,
+      hMap,
+      hSig,
+      sourceUrl,
+    );
+    return [...data.page_url, ...extraUrls];
   }
   return data.page_url;
 }
