@@ -1,4 +1,4 @@
-import type { FilterOption } from "breeze-plugin-kit";
+import type { BreezeApi, BreezeSelection, FilterOption } from "breeze-plugin-kit";
 import { createComicItem, toStringMap } from "./common";
 
 const load = BreezeHtml.load;
@@ -550,43 +550,94 @@ export function isLoginRequiredPage(html: string) {
   );
 }
 
+const FAVORITE_TAB_SELECTORS = [".wn-fav-tabs a", ".fav_nav .nav_list a"];
+const FAVORITE_CARD_SELECTORS = [".wn-fav-card", ".asTB"];
+
+function pickFavoriteCards($: BreezeApi) {
+  for (const selector of FAVORITE_CARD_SELECTORS) {
+    const cards = $(selector).toArray();
+    if (cards.length > 0) {
+      return cards;
+    }
+  }
+  return [];
+}
+
+function favoriteEntryIdOf($: BreezeApi, $card: BreezeSelection) {
+  const onclick = String(
+    $card.find('a[onclick*="users-fav_del-id-"]').first().attr("onclick") ?? "",
+  );
+  return onclick.match(/users-fav_del-id-(\d+)/)?.[1] ?? "";
+}
+
 export function parseFavoriteCategories(html: string, baseUrl: string) {
   const $ = load(html);
-  return $(".fav_nav .nav_list a")
-    .toArray()
-    .map((a) => {
+  const seen = new Set<string>();
+  const categories: { id: string; name: string; url: string }[] = [];
+  for (const selector of FAVORITE_TAB_SELECTORS) {
+    for (const a of $(selector).toArray()) {
       const $a = $(a);
-      const name = $a.text().trim();
       const href = String($a.attr("href") ?? "").trim();
-      const url = normalizeUrl(href, baseUrl);
       const match = href.match(/\/users-users_fav(?:-c-(\d+))?\s*\.html/);
-      const id = match?.[1] ?? "0";
-      return { id, name: name || (id === "0" ? "全部" : id), url };
-    })
-    .filter((item) => item.id);
+      if (!match) {
+        continue;
+      }
+      const id = match[1] ?? "0";
+      if (seen.has(id)) {
+        continue;
+      }
+      const name = $a.text().trim() || String($a.attr("title") ?? "").trim();
+      if (!name && id !== "0") {
+        continue;
+      }
+      seen.add(id);
+      categories.push({ id, name: name || "全部", url: normalizeUrl(href, baseUrl) });
+    }
+    if (categories.length > 0) {
+      break;
+    }
+  }
+  return categories;
 }
 
 export function parseFavoriteComics(html: string, baseUrl: string) {
   const $ = load(html);
-  return $(".asTB")
-    .toArray()
+  return pickFavoriteCards($)
     .map((el) => {
       const $el = $(el);
-      const titleAnchor = $el.find(".l_title a").first();
-      const title = titleAnchor.text().trim();
-      const href = String(titleAnchor.attr("href") ?? "").trim();
+      const titleAnchor =
+        $el.find(".wn-fav-title").first().length > 0
+          ? $el.find(".wn-fav-title").first()
+          : $el.find(".l_title a").first();
+      const title = titleAnchor.text().trim() || String(titleAnchor.attr("title") ?? "").trim();
+      const href = String(
+        titleAnchor.attr("href") ?? $el.find(".wn-fav-cover").first().attr("href") ?? "",
+      ).trim();
       const detailUrl = normalizeUrl(href, baseUrl);
-      const comicId = detailUrl.split("aid-")[1]?.split(".html")[0]?.trim() ?? "";
+      const comicId =
+        String($el.attr("data-aid") ?? "").trim() ||
+        detailUrl.split("aid-")[1]?.split(".html")[0]?.trim() ||
+        "";
       if (!comicId) return null;
 
-      const coverRaw = String($el.find(".asTBcell.thumb img").attr("src") ?? "").trim();
+      const coverRaw = String(
+        $el.find(".wn-fav-cover img").first().attr("src") ??
+          $el.find(".asTBcell.thumb img").attr("src") ??
+          "",
+      ).trim();
       const coverUrl = normalizeUrl(coverRaw, baseUrl);
-      const category = $el.find(".l_catg a").text().trim();
+      const category =
+        $el.find(".wn-fav-cat").first().text().trim() || $el.find(".l_catg a").text().trim();
       const detailText = $el.find(".l_detla").text().replace(/\s+/g, " ").trim();
-      const deleteOnclick = String(
-        $el.find('a[onclick*="users-fav_del-id-"]').first().attr("onclick") ?? "",
-      );
-      const favoriteEntryId = deleteOnclick.match(/users-fav_del-id-(\d+)/)?.[1] ?? "";
+      const favoriteEntryId = favoriteEntryIdOf($, $el);
+      const favoriteAt = String($el.find(".wn-fav-date").first().attr("title") ?? "")
+        .replace(/^收藏(?:於|于)\s*/, "")
+        .trim();
+      const tags = $el
+        .find(".wn-fav-tag")
+        .toArray()
+        .map((tag) => $(tag).text().replace(/^#\s*/, "").trim())
+        .filter((tag) => tag.length > 0);
 
       const item = createComicItem(comicId, title || comicId);
       return {
@@ -606,6 +657,8 @@ export function parseFavoriteComics(html: string, baseUrl: string) {
           detailUrl,
           category,
           favoriteEntryId,
+          favoriteAt,
+          tags,
         },
         extern: {
           ...toStringMap(item.extern),
@@ -662,17 +715,21 @@ export function parseFavoriteFoldersFromDialog(html: string): FavoriteFolder[] {
 
 export function parseFavoriteEntries(html: string, baseUrl: string): FavoriteEntry[] {
   const $ = load(html);
-  return $(".asTB")
-    .toArray()
+  return pickFavoriteCards($)
     .map((element) => {
       const $element = $(element);
-      const href = String($element.find(".l_title a").first().attr("href") ?? "").trim();
+      const href = String(
+        $element.find(".wn-fav-title").first().attr("href") ??
+          $element.find(".wn-fav-cover").first().attr("href") ??
+          $element.find(".l_title a").first().attr("href") ??
+          "",
+      ).trim();
       const detailUrl = normalizeUrl(href, baseUrl);
-      const comicId = detailUrl.split("aid-")[1]?.split(".html")[0]?.trim() ?? "";
-      const onclick = String(
-        $element.find('a[onclick*="users-fav_del-id-"]').first().attr("onclick") ?? "",
-      );
-      const entryId = onclick.match(/users-fav_del-id-(\d+)/)?.[1] ?? "";
+      const comicId =
+        String($element.attr("data-aid") ?? "").trim() ||
+        detailUrl.split("aid-")[1]?.split(".html")[0]?.trim() ||
+        "";
+      const entryId = favoriteEntryIdOf($, $element);
       if (!comicId || !entryId) {
         return null;
       }
